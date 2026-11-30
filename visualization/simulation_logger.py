@@ -1,5 +1,7 @@
 """Record and present snapshots from the simulation."""
 
+from math import isfinite
+
 import matplotlib.pyplot as plt
 import torch
 
@@ -103,6 +105,33 @@ class SimulationLogger:
             attachment_positions=self.logged_attachment_positions,
             uav_positions=self.logged_uav_positions,
         )
+
+    def browser_diagnostics(self):
+        """Return the additional chart histories used by the local browser."""
+        def finite_row(row):
+            return [value if isfinite(value) else None for value in row]
+
+        def history(tensor):
+            return [finite_row(row) for row in tensor.detach().cpu().tolist()]
+
+        diagnostics = {"forceAnglesDeg": history(self.logged_force_angles_deg)}
+        if self._adaptive_snapshot is None:
+            return diagnostics
+
+        diagnostics.update({
+            "predictedState": history(self.logged_predicted_state),
+            "parameterRatios": history(self.logged_w_hat),
+            "parameterRatioRates": history(self.logged_w_hat_dot),
+            "commandedAcceleration": history(self.logged_accel_command),
+            "estimatedAcceleration": history(self.logged_estimated_accel),
+            "predictorAcceleration": history(self.logged_predicted_state_dot[:, 3:]),
+            "feedforward": history(self.logged_feedforward),
+        })
+        if self._nominal_parameters is not None:
+            diagnostics["nominalParameters"] = finite_row(self._nominal_parameters.tolist())
+            if self._true_parameters is not None:
+                diagnostics["trueParameters"] = finite_row(map(float, self._true_parameters))
+        return diagnostics
 
     def plot_results(self):
         logged_ref = self._reference_history()

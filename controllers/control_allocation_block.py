@@ -220,7 +220,10 @@ class allocator:
         y_dot = torch.linalg.solve(hessian, -(self.Gamma @ foo + uff))
         return y_dot, x_hat_dot, w_hat_dot
 
-    def adaptive_allocate(self, t, x, x_dot, dt, adaptation):
+    def adaptive_allocate(
+        self, t, x, x_dot, dt, adaptation, *, include_midpoint_force=False,
+    ):
+        """Advance the adaptive states and optionally return (endpoint, midpoint) forces."""
         u = self.u
         lamda = self.lamda
         x_hat = self.predictor.state
@@ -248,6 +251,8 @@ class allocator:
         self.predictor.state = x_hat + dt * x_hat_dot
         adaptation.w_hat = w_hat + dt * w_hat_dot
 
+        if include_midpoint_force:
+            return self.u, u_mid
         return self.u
 
 

@@ -50,10 +50,8 @@ SIM:
   N: 4 # number of UAVs
 
 reference_trajectory:
-  type: "sinusoidal"
-
-  duration: 15.0
-
+  type: "linear"  # hover, linear, sinusoidal, circular
+  duration: 10.0
   start: [0.0, 0.0, 0.0]
   goal: [3.0, 2.0, 0.0]
 

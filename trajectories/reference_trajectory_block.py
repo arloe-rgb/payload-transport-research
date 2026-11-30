@@ -100,7 +100,24 @@ class reference_trajectory:
                 torch.zeros_like(t),
                 -A * omega**2 * torch.sin(omega * t)
             ])
+        elif self.type == "hover":
+            pos_ref = self.q_start[:2]
+            vel_ref = torch.zeros_like(pos_ref)
+            acc_ref = torch.zeros_like(pos_ref)
 
+        elif self.type == "linear":
+            s = (t / self.duration).clamp(0.0, 1.0)
+            displacement = self.q_goal[:2] - self.q_start[:2]
+
+            progress = s**4 * (35.0 - 84.0*s + 70.0*s**2 - 20.0*s**3)
+            progress_dot = 140.0 * s**3 * (1.0 - s)**3 / self.duration
+            progress_ddot = (
+                420.0 * s**2 * (1.0 - s)**2 * (1.0 - 2.0*s) / self.duration**2
+            )
+
+            pos_ref = self.q_start[:2] + progress * displacement
+            vel_ref = progress_dot * displacement
+            acc_ref = progress_ddot * displacement
         else:
             raise ValueError(f"Unsupported position trajectory: {self.type}")
 

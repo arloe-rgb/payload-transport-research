@@ -4,7 +4,7 @@ const color = (index) => palette[index % palette.length];
 const scene = byId("scene");
 const timeline = byId("timeline");
 const chartRoot = byId("charts");
-let data, time, index, playing = false, lastFrame, frameRequest;
+let data, diagnostics, time, index, playing = false, lastFrame, frameRequest;
 let charts = [];
 let scene3D;
 const datasetMenu = byId("dataset");
@@ -41,6 +41,30 @@ function validate(replay) {
     if (!Array.isArray(replay[key]) || replay[key].length !== samples.length ||
         !replay[key].every((row) => vector(row, size))) {
       throw new Error(`Invalid or missing replay history: ${key}.`);
+    }
+  }
+}
+
+function validateDiagnostics(replay, extra) {
+  if (!extra || typeof extra !== "object" || Array.isArray(extra)) {
+    throw new Error("Invalid browser diagnostics.");
+  }
+  const vector = (row, size) => Array.isArray(row) && row.length === size &&
+    row.every((value) => value === null || Number.isFinite(value));
+  const n = replay.forceLimits.length;
+  for (const [key, size] of Object.entries({
+    forceAnglesDeg: n, predictedState: 6, parameterRatios: 2, parameterRatioRates: 2,
+    commandedAcceleration: 3, estimatedAcceleration: 3, predictorAcceleration: 3, feedforward: 2 * n + 3,
+  })) {
+    const rows = extra[key];
+    if (rows !== undefined && (!Array.isArray(rows) || rows.length !== replay.time.length ||
+        !rows.every((row) => vector(row, size)))) {
+      throw new Error(`Invalid browser diagnostic history: ${key}.`);
+    }
+  }
+  for (const key of ["nominalParameters", "trueParameters"]) {
+    if (extra[key] !== undefined && !vector(extra[key], 2)) {
+      throw new Error(`Invalid browser diagnostic values: ${key}.`);
     }
   }
 }
@@ -114,6 +138,12 @@ function drawScene() {
 
 function updateCursor(chart) {
   if (!chart.width) return;
+  if (chart.spatial) {
+    const [x, z] = interpolate(data.state);
+    chart.cursor.style.left = `${chart.xAt(x)}px`;
+    chart.cursor.style.top = `${chart.yAt(z)}px`;
+    return;
+  }
   const elapsed = data.time.at(-1) - data.time[0];
   const fraction = elapsed ? (time - data.time[0]) / elapsed : 0;
   chart.cursor.style.left = `${chart.left + fraction * chart.width}px`;
@@ -125,28 +155,49 @@ function renderChart(chart) {
   const left = 49, right = width - 13, top = 10, bottom = height - 25;
   chart.left = left;
   chart.width = right - left;
-  const t0 = data.time[0], t1 = data.time.at(-1);
-  const xAt = (t) => left + (t - t0) / (t1 - t0 || 1) * chart.width;
-  let min = Infinity, max = -Infinity;
-  for (const {values} of chart.series) {
-    for (const value of values) {
-      min = Math.min(min, value);
-      max = Math.max(max, value);
+  let xMin = chart.spatial ? Infinity : data.time[0];
+  let xMax = chart.spatial ? -Infinity : data.time.at(-1);
+  let yMin = Infinity, yMax = -Infinity;
+  for (const {values, xValues} of chart.series) {
+    for (let i = 0; i < values.length; i++) {
+      const x = xValues[i], y = values[i];
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      if (chart.spatial) {
+        xMin = Math.min(xMin, x);
+        xMax = Math.max(xMax, x);
+      }
+      yMin = Math.min(yMin, y);
+      yMax = Math.max(yMax, y);
     }
   }
-  const padding = max === min ? Math.max(Math.abs(max) * 0.1, 0.1) : (max - min) * 0.07;
-  min -= padding;
-  max += padding;
-  const yAt = (value) => bottom - (value - min) / (max - min) * (bottom - top);
+  const noSamples = yMin === Infinity;
+  if (noSamples) yMin = yMax = 0;
+  const padding = yMax === yMin ? Math.max(Math.abs(yMax) * 0.1, 0.1) : (yMax - yMin) * 0.07;
+  yMin -= padding;
+  yMax += padding;
+  if (chart.spatial) {
+    // Match horizontal and vertical scale so a meter has the same length on both axes.
+    const xCenter = (xMin + xMax) / 2, yCenter = (yMin + yMax) / 2;
+    const scale = Math.max(1.14 * (xMax - xMin) / chart.width, (yMax - yMin) / (bottom - top));
+    const halfWidth = scale * chart.width / 2, halfHeight = scale * (bottom - top) / 2;
+    xMin = xCenter - halfWidth;
+    xMax = xCenter + halfWidth;
+    yMin = yCenter - halfHeight;
+    yMax = yCenter + halfHeight;
+  }
+  const xAt = (value) => left + (value - xMin) / (xMax - xMin || 1) * chart.width;
+  const yAt = (value) => bottom - (value - yMin) / (yMax - yMin) * (bottom - top);
+  chart.xAt = xAt;
+  chart.yAt = yAt;
   ctx.font = "10px ui-monospace, monospace";
   ctx.fillStyle = "#536a72";
   ctx.strokeStyle = "#d9e3e0";
   ctx.lineWidth = 1;
   for (let tick = 0; tick <= 4; tick++) {
-    const value = min + tick / 4 * (max - min);
+    const value = yMin + tick / 4 * (yMax - yMin);
     const y = yAt(value);
     const x = left + tick / 4 * chart.width;
-    const t = t0 + tick / 4 * (t1 - t0);
+    const xValue = xMin + tick / 4 * (xMax - xMin);
     ctx.beginPath();
     ctx.moveTo(left, y); ctx.lineTo(right, y);
     ctx.moveTo(x, top); ctx.lineTo(x, bottom);
@@ -154,17 +205,27 @@ function renderChart(chart) {
     ctx.textAlign = "right";
     ctx.fillText(Number(value.toPrecision(3)).toString(), left - 5, y + 3);
     ctx.textAlign = tick === 4 ? "right" : tick === 0 ? "left" : "center";
-    ctx.fillText(`${Number(t.toFixed(2))} s`, x, bottom + 16);
+    ctx.fillText(`${Number(xValue.toFixed(2))} ${chart.spatial ? "m" : "s"}`, x, bottom + 16);
   }
-  for (const {values, tint, dashed} of chart.series) {
+  if (noSamples) {
+    ctx.textAlign = "center";
+    ctx.fillText("No defined samples", (left + right) / 2, (top + bottom) / 2);
+  }
+  for (const {values, xValues, tint, dashed} of chart.series) {
     ctx.strokeStyle = tint;
     ctx.lineWidth = 1.65;
     ctx.setLineDash(dashed ? [5, 4] : []);
     ctx.beginPath();
+    let connected = false;
     values.forEach((value, i) => {
-      const x = xAt(data.time[i]), y = yAt(value);
-      if (i) ctx.lineTo(x, y);
+      if (!Number.isFinite(xValues[i]) || !Number.isFinite(value)) {
+        connected = false;
+        return;
+      }
+      const x = xAt(xValues[i]), y = yAt(value);
+      if (connected) ctx.lineTo(x, y);
       else ctx.moveTo(x, y);
+      connected = true;
     });
     ctx.stroke();
     ctx.setLineDash([]);
@@ -179,19 +240,48 @@ const chartObserver = new ResizeObserver((entries) => {
   }
 });
 
-function buildCharts() {
-  chartObserver.disconnect();
-  chartRoot.replaceChildren();
-  charts = [];
+function chartGroups() {
   const component = (rows, i) => rows.map((row) => row[i]);
-  const series = (label, values, tint, dashed = false) => ({label, values, tint, dashed});
+  const series = (label, values, tint, dashed = false, xValues = data.time) =>
+    ({label, values, tint, dashed, xValues});
+  const level = (label, value) => series(label, data.time.map(() => value), "#536a72", true);
+  const zero = level("Zero", 0);
   const perUav = (makeSeries) => data.forceLimits.map((limit, i) => makeSeries(i, limit)).flat();
   const forces = (axis) => perUav((i) => series(`UAV ${i + 1}`, component(data.u, 2 * i + axis), color(i)));
-  const track = ["x (m)", "z (m)", "θ (rad)"].map((label, i) => [label, [
-    series("Actual", component(data.state, i), palette[0]),
-    series("Reference", component(data.reference, i), palette[1], true),
-  ]]);
+  const forceComponents = (rows) => perUav((i) => [
+    series(`UAV ${i + 1} x`, component(rows, 2 * i), color(i)),
+    series(`UAV ${i + 1} z`, component(rows, 2 * i + 1), color(i), true),
+  ]);
+  const axisComponents = (rows, labels = ["X", "Z", "Pitch"]) =>
+    labels.map((label, i) => series(label, component(rows, i), color(i)));
+  const stateLabels = [
+    "X position (m)", "Z position (m)", "Pitch (rad)",
+    "X velocity (m/s)", "Z velocity (m/s)", "Pitch rate (rad/s)",
+  ];
+  const accelerationLabels = ["X acceleration (m/s²)", "Z acceleration (m/s²)", "Pitch acceleration (rad/s²)"];
+  const {
+    predictedState, parameterRatios, parameterRatioRates, nominalParameters, trueParameters,
+    commandedAcceleration, estimatedAcceleration, predictorAcceleration, feedforward,
+  } = diagnostics;
+  const stateSources = [["Actual", data.state], ["Reference", data.reference]];
+  if (predictedState) stateSources.push(["Predicted", predictedState]);
+  const track = stateLabels.map((label, i) => [label, stateSources.map(([name, rows], j) =>
+    series(name, component(rows, i), color(j), j === 1))]);
+  track.push(["X–Z path (m)", stateSources.map(([name, rows], j) =>
+    series(name, component(rows, 1), color(j), j === 1, component(rows, 0))), true]);
+
+  const forceAngles = diagnostics.forceAnglesDeg ?? data.u.map((row, sample) => {
+    const theta = data.state[sample][2];
+    return data.forceLimits.map((_, i) => {
+      const x = row[2 * i], z = row[2 * i + 1], length = Math.hypot(x, z);
+      if (length === 0) return null;
+      const cosine = (-Math.sin(theta) * x + Math.cos(theta) * z) / length;
+      return Math.acos(Math.max(-1, Math.min(1, cosine))) * 180 / Math.PI;
+    });
+  });
   const norm = (key) => data[key].map((row) => Math.hypot(...row));
+  const residualLabels = commandedAcceleration ? accelerationLabels : ["X", "Z", "Pitch"];
+  const forceCount = 2 * data.forceLimits.length;
   const groups = [
     ["Payload tracking", track],
     ["Control allocation", [
@@ -201,33 +291,107 @@ function buildCharts() {
       ])],
       ["Horizontal force Fx (N)", forces(0)],
       ["Vertical force Fz (N)", forces(1)],
+      ["Force angle to payload normal (°)", perUav((i) =>
+        series(`UAV ${i + 1}`, component(forceAngles, i), color(i)))],
     ]],
     ["Optimization dynamics", [
-      ["Decision variables u (N)", perUav((i) => [
-        series(`UAV ${i + 1} x`, component(data.u, 2 * i), color(i)),
-        series(`UAV ${i + 1} z`, component(data.u, 2 * i + 1), color(i), true),
-      ])],
-      data.lambda && ["Equality multipliers λ", ["Force x", "Force z", "Pitch torque"].map((label, i) =>
-        series(label, component(data.lambda, i), color(i)))],
+      ["Decision variables u (N)", forceComponents(data.u)],
+      data.lambda && ["Equality multipliers λ", axisComponents(data.lambda)],
+      data.gradientU && ["Control gradient components ∇ᵤℒ", [...forceComponents(data.gradientU), zero]],
+      data.gradientLambda && [commandedAcceleration ? "Acceleration constraint residuals" : "Multiplier gradient components ∇λℒ",
+        [...axisComponents(data.gradientLambda, residualLabels), zero]],
       data.gradientU && ["Gradient norm ‖∇ᵤℒ‖₂", [series("Control gradient", norm("gradientU"), palette[0])]],
       data.gradientLambda && ["Gradient norm ‖∇λℒ‖₂", [series("Multiplier gradient", norm("gradientLambda"), palette[1])]],
+      feedforward && ["Adaptive feedforward for force gradients",
+        [...forceComponents(feedforward), zero]],
+      feedforward && ["Adaptive feedforward for constraint residuals",
+        [...axisComponents(feedforward.map((row) => row.slice(forceCount))), zero]],
     ].filter(Boolean)],
   ];
 
-  for (const [name, plots] of groups) {
+  if (predictedState) {
+    groups.push(["Prediction error", stateLabels.map((label, i) => [
+      label, [series("Measured − predicted", data.state.map((row, j) => {
+        const predicted = predictedState[j][i];
+        return Number.isFinite(predicted) ? row[i] - predicted : null;
+      }), palette[0]), zero],
+    ])]);
+  }
+  if (parameterRatios) {
+    const parameters = ["Mass", "Pitch inertia"];
+    const estimates = ["Estimated mass (kg)", "Estimated pitch inertia (kg·m²)"];
+    const plots = parameters.map((label, i) => [`${label} ratio`, [
+      series("Estimate", component(parameterRatios, i), color(i)), level("Nominal", 1),
+    ]]);
+    if (parameterRatioRates) plots.push(...parameters.map((label, i) => [`${label} ratio rate (1/s)`, [
+      series("Projected rate", component(parameterRatioRates, i), color(i)),
+    ]]));
+    if (nominalParameters) plots.push(...estimates.map((label, i) => {
+      const values = component(parameterRatios, i).map((ratio) =>
+        ratio === null || ratio === 0 || nominalParameters[i] === null ? null : nominalParameters[i] / ratio);
+      const traces = [series("Estimate", values, color(i))];
+      if (Number.isFinite(trueParameters?.[i])) traces.push(level("True value", trueParameters[i]));
+      return [label, traces];
+    }));
+    groups.push(["Parameter estimation", plots]);
+  }
+  const accelerationSources = [
+    ["Commanded", commandedAcceleration],
+    ["Estimated model", estimatedAcceleration],
+    ["Predictor derivative", predictorAcceleration],
+  ].filter(([, rows]) => rows);
+  if (accelerationSources.length) {
+    groups.push(["Acceleration", accelerationLabels.map((label, i) => [label,
+      accelerationSources.map(([name, rows], j) => series(name, component(rows, i), color(j), j === 1)),
+    ])]);
+  }
+  return groups;
+}
+
+function seekChart(chart, event) {
+  if (!chart.width) return;
+  const {left, top} = chart.canvas.getBoundingClientRect();
+  const x = event.clientX - left;
+  pause();
+  if (chart.spatial) {
+    const z = event.clientY - top;
+    let nearest = 0, closest = Infinity;
+    for (const [i, [px, pz]] of data.state.entries()) {
+      const distance = (chart.xAt(px) - x)**2 + (chart.yAt(pz) - z)**2;
+      if (distance < closest) {
+        nearest = i;
+        closest = distance;
+      }
+    }
+    seek(data.time[nearest]);
+    return;
+  }
+  const fraction = (x - chart.left) / chart.width;
+  seek(data.time[0] + fraction * (data.time.at(-1) - data.time[0]));
+}
+
+function buildCharts() {
+  chartObserver.disconnect();
+  chartRoot.replaceChildren();
+  charts = [];
+  for (const [name, plots] of chartGroups()) {
     const group = document.createElement("section");
     group.className = "chart-group";
     group.innerHTML = "<h2></h2><div class='chart-grid'></div>";
     group.firstChild.textContent = name;
     chartRoot.append(group);
-    for (const [label, traces] of plots) {
+    for (const [label, traces, spatial = false] of plots) {
       const card = document.createElement("article");
       card.className = "chart";
       card.innerHTML = "<h3></h3><div class='chart-area'><canvas role='img'></canvas><span class='cursor'></span></div><div class='chart-key'></div>";
       card.firstChild.textContent = label;
       const canvas = card.querySelector("canvas");
-      canvas.setAttribute("aria-label", `${label} over simulation time`);
-      const chart = {canvas, cursor: card.querySelector(".cursor"), series: traces};
+      canvas.setAttribute("aria-label", spatial ? label : `${label} over simulation time`);
+      const chart = {canvas, cursor: card.querySelector(".cursor"), series: traces, spatial};
+      if (spatial) Object.assign(chart.cursor.style, {
+        bottom: "auto", width: "8px", height: "8px", borderRadius: "50%",
+        transform: "translate(-50%, -50%)", backgroundColor: palette[0],
+      });
       for (const trace of traces) {
         const key = document.createElement("span");
         const swatch = document.createElement("i");
@@ -236,12 +400,7 @@ function buildCharts() {
         key.append(swatch, trace.label);
         card.querySelector(".chart-key").append(key);
       }
-      canvas.addEventListener("click", (event) => {
-        if (!chart.width) return;
-        const fraction = (event.clientX - canvas.getBoundingClientRect().left - chart.left) / chart.width;
-        pause();
-        seek(data.time[0] + fraction * (data.time.at(-1) - data.time[0]));
-      });
+      canvas.addEventListener("click", (event) => seekChart(chart, event));
       group.lastChild.append(card);
       charts.push(chart);
       chartObserver.observe(canvas);
@@ -249,10 +408,12 @@ function buildCharts() {
   }
 }
 
-function load(replay, name) {
+function load(replay, name, chartDiagnostics = {}) {
   validate(replay);
+  validateDiagnostics(replay, chartDiagnostics);
   pause();
   data = replay;
+  diagnostics = chartDiagnostics;
   scene3D?.load(data);
   byId("empty").hidden = true;
   byId("run-info").textContent = `${data.forceLimits.length} UAVs · ${data.time.length.toLocaleString()} samples`;

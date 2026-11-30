@@ -11,7 +11,8 @@ from controllers.control_allocation_block import allocator
 from trajectories.reference_trajectory_block import reference_trajectory
 from visualization.simulation_logger import SimulationLogger
 
-def run_simulation(config, *, replay_path=None):
+def run_simulation(config, *, replay_path=None, diagnostics_callback=None):
+    """Run the simulation and optionally deliver the browser chart histories."""
 
     started = perf_counter()
 
@@ -72,20 +73,21 @@ def run_simulation(config, *, replay_path=None):
         u = control_allocation.u.clone()
         x_dot = payload.run_dynamics(x, u)
 
-        # Advance the allocator, predictor, and parameter estimates
-        u_opt = control_allocation.adaptive_allocate(t, x, x_dot, dt, adaptation)
+        # Advance the allocator, predictor, and parameter estimates.
+        u_next, u_applied = control_allocation.adaptive_allocate(
+            t, x, x_dot, dt, adaptation, include_midpoint_force=True,
+        )
 
-        # Check control forces before applying them
-        if not torch.isfinite(u_opt).all():
+        if not torch.isfinite(u_applied).all() or not torch.isfinite(u_next).all():
             raise RuntimeError(f"Invalid control forces at step {i}, t={t.item():.4f}")
 
-        # integrate plant dynamics
-        q_next = payload.integrate(u_opt, dt)
+        # Hold the predictor's midpoint force over the plant step.
+        q_next = payload.integrate(u_applied, dt)
 
         if not torch.isfinite(q_next).all():
             raise RuntimeError(f"Invalid payload state at step {i}, t={t.item():.4f}")
 
-        logger.log_step(i + 1, q_next, control_allocation.u, control_allocation.lamda)
+        logger.log_step(i + 1, q_next, u_next, control_allocation.lamda)
 
     elapsed = perf_counter() - started
     print(f"Simulation wall time: {elapsed:.2f} seconds", flush=True)
@@ -94,6 +96,9 @@ def run_simulation(config, *, replay_path=None):
         logger.show_plots()
     else:
         logger.export_replay(replay_path, config["payload"])
+
+    if diagnostics_callback is not None:
+        diagnostics_callback(logger.browser_diagnostics())
 
     return t_vec, logger.logged_state
 

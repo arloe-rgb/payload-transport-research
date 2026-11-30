@@ -81,7 +81,7 @@ FORM_SCRIPT = """
     ["reference_trajectory.type", "Position trajectory"],
   ]);
   const choices = new Map([
-    ["reference_trajectory.type", ["sinusoidal", "circular"]],
+    ["reference_trajectory.type", ["sinusoidal", "circular", "hover", "linear"]],
     ["reference_trajectory.orientation.type", ["sinusoidal", "constant"]],
   ]);
   const pose = ["X (m)", "Z (m)", "Pitch (rad)"];
@@ -299,13 +299,13 @@ FORM_SCRIPT = """
     parameters.disabled = runButton.disabled = true;
     setStatus("Running simulation…");
     try {
-      const replay = await jsonResponse("/api/run", {
+      const {replay, diagnostics} = await jsonResponse("/api/run?diagnostics=1", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(readParameters()),
       });
       ++replayRequest;
-      load(replay, "Browser simulation");
+      load(replay, "Browser simulation", diagnostics);
       setStatus(`Run complete · ${replay.time.length.toLocaleString()} samples`);
     } catch (error) {
       setStatus(error.message, true);
@@ -432,7 +432,8 @@ class SimulationRequestHandler(BaseHTTPRequestHandler):
         self.send_json_bytes(HTTPStatus.OK, body)
 
     def do_POST(self):
-        if self.path != "/api/run":
+        include_diagnostics = self.path == "/api/run?diagnostics=1"
+        if self.path != "/api/run" and not include_diagnostics:
             self.send_json_error(HTTPStatus.NOT_FOUND, "Unknown endpoint.")
             return
         if self.headers.get_content_type() != "application/json":
@@ -463,8 +464,17 @@ class SimulationRequestHandler(BaseHTTPRequestHandler):
         try:
             with TemporaryDirectory(prefix="payload-run-") as directory:
                 replay_path = Path(directory) / "replay.json"
-                run_simulation(config, replay_path=replay_path)
-                replay = replay_path.read_bytes()
+                diagnostics = {}
+                run_simulation(
+                    config, replay_path=replay_path,
+                    diagnostics_callback=diagnostics.update if include_diagnostics else None,
+                )
+                body = replay_path.read_bytes()
+            if include_diagnostics:
+                body = json.dumps(
+                    {"replay": json.loads(body), "diagnostics": diagnostics},
+                    allow_nan=False, separators=(",", ":"),
+                ).encode("utf-8")
         except (KeyError, TypeError, ValueError, RuntimeError, OverflowError) as exc:
             self.send_json_error(HTTPStatus.UNPROCESSABLE_ENTITY, f"Simulation failed: {exc}")
             return
@@ -473,7 +483,7 @@ class SimulationRequestHandler(BaseHTTPRequestHandler):
             return
         finally:
             RUN_LOCK.release()
-        self.send_json_bytes(HTTPStatus.OK, replay)
+        self.send_json_bytes(HTTPStatus.OK, body)
 
 
 def main():
