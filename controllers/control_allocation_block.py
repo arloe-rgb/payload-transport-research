@@ -38,36 +38,35 @@ class allocator:
 
         # log barrier scalar
         self.log_scalar = allocator["log_scalar"]
+        self.angle_log_scalar = allocator["angle_log_scalar"]
 
         # Optimization weights (one per UAV)
         self.weights = self.u.new_tensor(allocator["weights"])
 
         self.Gamma = torch.diag(self.u.new_tensor(allocator["gamma"]))
 
-    def objective_function(self, u_control, theta):
-
-        # reshape u for easier computation
+    def _force_constraint_terms(self, u_control, theta):
+        """Return squared force magnitudes and the three log-barrier arguments."""
         u = u_control.reshape(self.N, 2)
-
-        # Calc (||u_i||_2)^2 first
-        force_mag = torch.sum(u**2, dim=1)
-
-        # 1/2 s^T * ||u||^2
-        quad_cost = 0.5 * torch.dot(self.weights, force_mag)
-
-        # Inequality constraints 
-        force_mag_constr = force_mag - self.F_max**2   # Max force constraints
-        force_dir_constr = -u[:, 1]   # Force direction constraints
-
-        # Cable elevation margin relative to the payload surface
+        force_mag_sq = torch.sum(u**2, dim=1)
+        magnitude_argument = self.F_max**2 - force_mag_sq
+        vertical_argument = u[:, 1]
         normal = torch.stack((-torch.sin(theta), torch.cos(theta)))
-        angle_margin = torch.sqrt(force_mag) * self.cos_max_cable_angle - u @ normal
+        angle_argument = u @ normal - torch.sqrt(force_mag_sq) * self.cos_max_cable_angle
+        return force_mag_sq, magnitude_argument, vertical_argument, angle_argument
+
+    def objective_function(self, u_control, theta):
+        force_mag_sq, magnitude_argument, vertical_argument, angle_argument = (
+            self._force_constraint_terms(u_control, theta)
+        )
+        quad_cost = 0.5 * torch.dot(self.weights, force_mag_sq)
 
         # Log barrier cost function
         barrier_cost = -self.log_scalar*(
-            torch.sum(torch.log(-force_mag_constr))
-            + torch.sum(torch.log(-force_dir_constr))
-            + torch.sum(torch.log(-angle_margin))
+            torch.sum(torch.log(magnitude_argument))
+            + torch.sum(torch.log(vertical_argument))
+        ) + -self.angle_log_scalar*(
+            torch.sum(torch.log(angle_argument))
         )
 
         return quad_cost + barrier_cost
@@ -202,6 +201,7 @@ class allocator:
         return uff, x_hat_dot, w_hat_dot
 
     def adaptive_allocator_dynamics(self, t, u, lamda, x, x_hat, w_hat, adaptation):
+        
         def optimality_with_aux(t, u, lamda, x, x_hat, w_hat):
             foo = self.adaptive_FOO_vector(t, u, lamda, x, x_hat, w_hat)
             return foo, foo

@@ -8,7 +8,9 @@ class Adaptation:
         adaptation = config["adaptation"]
 
         # Initial parameter estimates and projection settings
-        self.w_hat = predictor.state.new_tensor(adaptation["w_init"])
+        self.w_hat = predictor.state.new_tensor(
+            adaptation.get("w_init", [1.0, 1.0])
+        )
         self.projection_max_norm = adaptation["projection_max_norm"]
         self.projection_tol = adaptation["projection_tol"]
 
