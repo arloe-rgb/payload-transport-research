@@ -4,6 +4,9 @@ const color = (index) => palette[index % palette.length];
 const scene = byId("scene");
 const timeline = byId("timeline");
 const chartRoot = byId("charts");
+const orientationRoot = byId("orientation-chart");
+const opacitySlider = byId("payload-opacity");
+const publishedReplayRoot = "https://arloe-rgb.github.io/payload-transport-visualization/";
 let data, diagnostics, time, index, playing = false, lastFrame, frameRequest;
 let charts = [];
 let scene3D;
@@ -133,6 +136,7 @@ function drawScene() {
     pose, index, fraction, time, visible,
     reference: interpolate(data.reference), forces: interpolate(data.u),
     cableLength: setting("cable-length", 1.6), arrowScale: setting("force-scale", 0.18),
+    payloadOpacity: opacitySlider.valueAsNumber / 100,
   });
 }
 
@@ -211,9 +215,9 @@ function renderChart(chart) {
     ctx.textAlign = "center";
     ctx.fillText("No defined samples", (left + right) / 2, (top + bottom) / 2);
   }
-  for (const {values, xValues, tint, dashed} of chart.series) {
+  for (const {values, xValues, tint, dashed, strokeWidth = 1.65} of chart.series) {
     ctx.strokeStyle = tint;
-    ctx.lineWidth = 1.65;
+    ctx.lineWidth = strokeWidth;
     ctx.setLineDash(dashed ? [5, 4] : []);
     ctx.beginPath();
     let connected = false;
@@ -370,10 +374,44 @@ function seekChart(chart, event) {
   seek(data.time[0] + fraction * (data.time.at(-1) - data.time[0]));
 }
 
+function addChart(parent, label, traces, spatial = false) {
+  const card = document.createElement("article");
+  card.className = "chart";
+  card.innerHTML = "<h3></h3><div class='chart-area'><canvas role='img'></canvas><span class='cursor'></span></div><div class='chart-key'></div>";
+  card.firstChild.textContent = label;
+  const canvas = card.querySelector("canvas");
+  canvas.setAttribute("aria-label", spatial ? label : `${label} over simulation time`);
+  const chart = {canvas, cursor: card.querySelector(".cursor"), series: traces, spatial};
+  if (spatial) Object.assign(chart.cursor.style, {
+    bottom: "auto", width: "8px", height: "8px", borderRadius: "50%",
+    transform: "translate(-50%, -50%)", backgroundColor: palette[0],
+  });
+  const legend = card.querySelector(".chart-key");
+  for (const trace of traces) {
+    const key = document.createElement("span");
+    const swatch = document.createElement("i");
+    swatch.style.color = trace.tint;
+    swatch.style.borderTopStyle = trace.dashed ? "dashed" : "solid";
+    key.append(swatch, trace.label);
+    legend.append(key);
+  }
+  canvas.addEventListener("click", (event) => seekChart(chart, event));
+  parent.append(card);
+  charts.push(chart);
+  chartObserver.observe(canvas);
+}
+
 function buildCharts() {
   chartObserver.disconnect();
+  orientationRoot.replaceChildren();
   chartRoot.replaceChildren();
   charts = [];
+  addChart(orientationRoot, "Payload orientation (rad)", [
+    {label: "Reference θ", values: data.reference.map((row) => row[2]), xValues: data.time,
+      tint: "#c76b24", dashed: true, strokeWidth: 5},
+    {label: "Actual θ", values: data.state.map((row) => row[2]), xValues: data.time,
+      tint: "#007c8f", strokeWidth: 2},
+  ]);
   for (const [name, plots] of chartGroups()) {
     const group = document.createElement("section");
     group.className = "chart-group";
@@ -381,29 +419,7 @@ function buildCharts() {
     group.firstChild.textContent = name;
     chartRoot.append(group);
     for (const [label, traces, spatial = false] of plots) {
-      const card = document.createElement("article");
-      card.className = "chart";
-      card.innerHTML = "<h3></h3><div class='chart-area'><canvas role='img'></canvas><span class='cursor'></span></div><div class='chart-key'></div>";
-      card.firstChild.textContent = label;
-      const canvas = card.querySelector("canvas");
-      canvas.setAttribute("aria-label", spatial ? label : `${label} over simulation time`);
-      const chart = {canvas, cursor: card.querySelector(".cursor"), series: traces, spatial};
-      if (spatial) Object.assign(chart.cursor.style, {
-        bottom: "auto", width: "8px", height: "8px", borderRadius: "50%",
-        transform: "translate(-50%, -50%)", backgroundColor: palette[0],
-      });
-      for (const trace of traces) {
-        const key = document.createElement("span");
-        const swatch = document.createElement("i");
-        swatch.style.color = trace.tint;
-        swatch.style.borderTopStyle = trace.dashed ? "dashed" : "solid";
-        key.append(swatch, trace.label);
-        card.querySelector(".chart-key").append(key);
-      }
-      canvas.addEventListener("click", (event) => seekChart(chart, event));
-      group.lastChild.append(card);
-      charts.push(chart);
-      chartObserver.observe(canvas);
+      addChart(group.lastChild, label, traces, spatial);
     }
   }
 }
@@ -415,9 +431,18 @@ function load(replay, name, chartDiagnostics = {}) {
   data = replay;
   diagnostics = chartDiagnostics;
   scene3D?.load(data);
+  datasetMenu.value = "";
+  datasetMenu.dataset.loaded = "";
   byId("empty").hidden = true;
   byId("run-info").textContent = `${data.forceLimits.length} UAVs · ${data.time.length.toLocaleString()} samples`;
   byId("run-info").title = name;
+  const hasUavPositions = Array.isArray(data.uav_positions) && data.uav_positions.length === data.time.length;
+  byId("cable-length-setting").hidden = hasUavPositions;
+  const positionSource = byId("uav-position-source");
+  positionSource.hidden = false;
+  positionSource.textContent = hasUavPositions
+    ? "Using logged UAV positions."
+    : "UAV positions are drawn along the logged force directions using the displayed cable length.";
   byId("duration").textContent = `${data.time.at(-1).toFixed(2)} s`;
   timeline.max = data.time.length - 1;
   byId("playback").disabled = false;
@@ -441,6 +466,11 @@ for (const [id, delta] of [["back", -1], ["forward", 1]]) {
   });
 }
 document.querySelectorAll(".layers input").forEach((input) => input.addEventListener("input", drawScene));
+opacitySlider.addEventListener("input", () => {
+  const percent = `${opacitySlider.value}%`;
+  byId("opacity-value").value = percent;
+  opacitySlider.setAttribute("aria-valuetext", percent);
+});
 try {
   scene3D = new ReplayScene(scene);
 } catch (error) {
@@ -460,8 +490,6 @@ byId("file").addEventListener("change", async (event) => {
     const replay = JSON.parse(await file.text());
     if (request !== replayRequest) return;
     load(replay, file.name);
-    datasetMenu.value = "";
-    datasetMenu.dataset.loaded = "";
   } catch (error) {
     if (request === replayRequest) byId("run-info").textContent = error.message;
   } finally {
@@ -495,22 +523,33 @@ async function loadRecordedRun(run) {
 
 async function initializeReplays() {
   if (location.protocol === "file:") return showEmpty();
+  const simulationPage = Boolean(byId("simulation-form"));
+  const recordedRuns = byId("recorded-runs");
+  const options = {cache: "no-cache"};
   try {
-    const response = await fetch("datasets/manifest.json", {cache: "no-cache"});
+    let catalogBase = document.baseURI;
+    let response = await fetch(new URL("datasets/manifest.json", catalogBase), options);
     if (response.status === 404) {
-      if (!replayRequest) return loadRecordedRun({name: "replay.json", file: "replay.json"});
-      return;
+      if (!simulationPage) {
+        if (!replayRequest) return loadRecordedRun({name: "replay.json", file: "replay.json"});
+        return;
+      }
+      catalogBase = publishedReplayRoot;
+      response = await fetch(new URL("datasets/manifest.json", catalogBase), options);
     }
     if (!response.ok) throw new Error(`Could not load run list (HTTP ${response.status}).`);
     const manifest = await response.json();
     if (manifest.version !== 1 || !Array.isArray(manifest.datasets)) throw new Error("Invalid run list.");
-    const runs = new Map(manifest.datasets.map((run) => [run.id, run]));
-    if (!runs.has(manifest.default)) throw new Error("The run list has no default replay.");
-    datasetMenu.append(new Option("Select a recorded run", ""));
-    for (const run of runs.values()) {
+    const runs = new Map();
+    for (const run of manifest.datasets) {
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(run.id) || run.file !== `datasets/${run.id}.json`) {
         throw new Error("The run list contains an invalid dataset path.");
       }
+      runs.set(run.id, {...run, file: new URL(run.file, catalogBase)});
+    }
+    if (!runs.has(manifest.default)) throw new Error("The run list has no default replay.");
+    datasetMenu.append(new Option("Select a recorded run", ""));
+    for (const run of runs.values()) {
       datasetMenu.append(new Option(`${run.name} · ${run.duration} s`, run.id));
     }
     datasetMenu.options[0].disabled = true;
@@ -518,10 +557,15 @@ async function initializeReplays() {
       const run = runs.get(datasetMenu.value);
       if (run) loadRecordedRun(run);
     });
-    byId("recorded-runs").hidden = false;
-    if (!replayRequest) await loadRecordedRun(runs.get(manifest.default));
+    recordedRuns.hidden = false;
+    if (!simulationPage && !replayRequest) await loadRecordedRun(runs.get(manifest.default));
   } catch (error) {
-    if (!replayRequest) showEmpty(error.message);
+    if (simulationPage) {
+      datasetMenu.replaceChildren(new Option("Catalog unavailable", ""));
+      datasetMenu.disabled = true;
+      recordedRuns.title = error.message;
+      recordedRuns.hidden = false;
+    } else if (!replayRequest) showEmpty(error.message);
   }
 }
 

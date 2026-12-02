@@ -39,26 +39,26 @@ adaptation:
  # w_init: [1.0, 1.0]
   projection_max_norm: 8.0
   projection_tol: 0.1
-  gamma_w: [0.0025, 0.1]
+  gamma_w: [0.002, 0.1]
   error_position_gain: 1.0
   error_velocity_gain: 20.0
 
 SIM:
-  initial_cond: [0, 0, 0, 0, 0, 0]
+  initial_cond: [0, 15, 0, 0, 0, 0]
   dt: 0.01
   duration: 15.0
   N: 4 # number of UAVs
 
 reference_trajectory:
-  type: "linear"  # hover, linear, sinusoidal, circular
-  duration: 10.0
-  start: [0.0, 0.0, 0.0]
-  goal: [3.0, 2.0, 0.0]
+  type: "circular"  # hover, linear, sinusoidal, circular
+  duration: 15.0
+  start: [5.0, 15.0, 0.0]
+  goal: [5.0, 15.0, 0.0]
 
   circular:
-    center: [0.0, 0.0]
-    radius: 2.0
-    omega: 0.5
+    center: [0.0, 15.0]
+    radius: 5.0
+    omega: 0.75
 
   sinusoidal:
     amplitude: 1.0
@@ -66,7 +66,7 @@ reference_trajectory:
     vx: 0.5
 
   orientation:
-    type: "sinusoidal"
-    amplitude: 0.2
-    omega: 2.0 #3.141592653589793
+    type: "sinusoidal"  # constant, sinusoidal
+    amplitude: 0.1
+    omega: 3.141592653589793
     phase: 0.0
